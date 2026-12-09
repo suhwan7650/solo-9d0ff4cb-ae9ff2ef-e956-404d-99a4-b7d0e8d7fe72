@@ -33,12 +33,15 @@ ALL_CASES=(
   "四段满配|{\"grid\":64,\"segments\":[{\"flux\":4,\"duration\":0.05},{\"flux\":0,\"duration\":0.05},{\"flux\":2,\"duration\":0.1},{\"flux\":4,\"duration\":0.02}]}"
   "边界通量32|{\"grid\":32,\"segments\":[{\"flux\":0,\"duration\":0.01},{\"flux\":4,\"duration\":0.01}]}"
   "欠镀恢复再镀64|{\"grid\":64,\"segments\":[{\"flux\":4,\"duration\":0.15},{\"flux\":0,\"duration\":0.05},{\"flux\":4,\"duration\":0.05}]}"
+  "漂洗32格边界|{\"grid\":32,\"segments\":[{\"flux\":3.5,\"duration\":0.16}],\"tank_volume\":0.25,\"rinse_duration\":0.02,\"pieces\":64,\"carryout_limit\":0}"
+  "漂洗128格满配|{\"grid\":128,\"segments\":[{\"flux\":3.5,\"duration\":0.16}],\"tank_volume\":16,\"rinse_duration\":0.2,\"pieces\":64,\"carryout_limit\":1}"
 )
 
 # ASan 短工况子集（覆盖 JSON 解析、Neumann/Dirichlet 切换、停镀、补液）
 ASAN_CASES=(
   "样例32格|{\"grid\":32,\"segments\":[{\"flux\":4,\"duration\":0.08},{\"flux\":0,\"duration\":0.04},{\"flux\":4,\"duration\":0.08}]}"
   "边界通量32|{\"grid\":32,\"segments\":[{\"flux\":0,\"duration\":0.01},{\"flux\":4,\"duration\":0.01}]}"
+  "漂洗32格边界|{\"grid\":32,\"segments\":[{\"flux\":3.5,\"duration\":0.16}],\"tank_volume\":0.25,\"rinse_duration\":0.02,\"pieces\":64,\"carryout_limit\":0}"
 )
 
 run_case() {

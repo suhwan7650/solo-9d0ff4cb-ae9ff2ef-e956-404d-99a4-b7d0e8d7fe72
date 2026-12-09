@@ -4,7 +4,7 @@ CXXFLAGS := -std=c++17 -Wall -Wextra -Wpedantic
 BUILD := build
 SRC := cpp/plating_solver.cpp
 
-.PHONY: all release asan ubsan sanitizers clean run test
+.PHONY: all release asan ubsan sanitizers clean run test crosscheck
 
 all: release asan ubsan
 
@@ -42,6 +42,11 @@ run: release
 # ASan/UBSan 关键工况自测（两个独立二进制）
 test: sanitizers
 	bash scripts/asan_smoke.sh
+
+# C++/Python 参考实现交叉验证（电镀 + 一槽水连续漂洗）
+crosscheck: release
+	PLATING_SOLVER_BIN=$(PWD)/$(BUILD)/plating_solver \
+	  python3 -I tests/test_cross_validate.py
 
 clean:
 	rm -rf $(BUILD)

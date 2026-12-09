@@ -133,6 +133,127 @@ def solve(n, segments):
     }
 
 
+def plating_profile(n, segments, target_dt=None):
+    """按配方电镀，返回终态浓度剖面（每件液膜入槽时的初始分布）。"""
+    dx = 1.0 / n
+    if target_dt is None:
+        target_dt = 1e-4 if n >= 256 else 0.25 * dx * dx
+    u = [1.0] * n
+    for seg in segments:
+        jset = seg["flux"]
+        dur = seg["duration"]
+        steps = max(1, round(dur / target_dt))
+        dt = dur / steps
+        r = dt / (dx * dx)
+        for _ in range(steps):
+            a = [0.0] + [-r] * (n - 1)
+            b = [1.0 + 2.0 * r] * n
+            c = [-r] * (n - 1) + [0.0]
+            d = u[:]
+            uold = u[:]
+            b[0] = 1.0 + r
+            b[-1] = 1.0 + 3.0 * r
+            d[-1] += 2.0 * r
+            d[0] -= r * dx * jset
+            un = thomas(a, b, c, d)
+            if un[0] - 0.5 * dx * jset < 0.0:
+                a = [0.0] + [-r] * (n - 1)
+                b = [1.0 + 2.0 * r] * n
+                c = [-r] * (n - 1) + [0.0]
+                d = uold[:]
+                b[0] = 1.0 + 3.0 * r
+                b[-1] = 1.0 + 3.0 * r
+                d[-1] += 2.0 * r
+                un = thomas(a, b, c, d)
+            u = un
+    return u
+
+
+def solve_rinse(n, segments, tank_volume, rinse_duration, pieces,
+                carryout_limit, target_dt=None):
+    """一槽水连续漂洗参考实现。
+
+    每件把电镀终态剖面作为液膜初始浓度入槽；漂洗时工件侧无通量、
+    膜外缘与槽液等浓度 c=C_tank。槽液体积 tank_volume、初始清水。
+    漂洗对入槽槽液浓度 C0 是仿射映射：分别解 C0=0 与 C0=1 两组响应，
+    再逐件递推。返回连续达标件数与逐件带出量、出槽槽液浓度。
+    """
+    dx = 1.0 / n
+    profile = plating_profile(n, segments, target_dt)
+    if target_dt is None:
+        target_dt = 1e-4 if n >= 256 else 0.25 * dx * dx
+    steps = max(1, round(rinse_duration / target_dt))
+    dt = rinse_duration / steps
+    r = dt / (dx * dx)
+    a = [0.0] + [-r] * (n - 1)
+    b = [1.0 + 2.0 * r] * n
+    c = [-r] * (n - 1) + [0.0]
+    b[0] = 1.0 + r
+    b[-1] = 1.0 + 3.0 * r
+    e = [0.0] * n
+    e[-1] = 2.0 * r
+    s1 = thomas(a, b, c, e)
+    slope = dx * sum(s1)
+
+    def trial(c0):
+        u = profile[:]
+        phi = c0
+        mass = dx * sum(u)
+        for _ in range(steps):
+            s0 = thomas(a, b, c, u[:])
+            m0 = dx * sum(s0)
+            phi = (tank_volume * phi + mass - m0) / (tank_volume + slope)
+            u = [s0[i] + phi * s1[i] for i in range(n)]
+            mass = m0 + phi * slope
+        return phi, mass
+
+    alpha, base = trial(0.0)
+    gamma, hi = trial(1.0)
+    beta = gamma - alpha
+    cslope = hi - base
+
+    phi = 0.0
+    count = 0
+    still = True
+    cum_in = 0.0
+    cum_out = 0.0
+    max_err = 0.0
+    rows = []
+    for i in range(1, pieces + 1):
+        carryout = base + cslope * phi
+        conc = alpha + beta * phi
+        within = carryout <= carryout_limit
+        if still and within:
+            count = i
+        else:
+            still = False
+        cum_in += dx * sum(profile)
+        cum_out += carryout
+        max_err = max(max_err, abs(cum_in - cum_out - tank_volume * conc))
+        rows.append({
+            "index": i,
+            "carryout": carryout,
+            "tank_concentration": conc,
+            "within_limit": within,
+            "mass_balance_error": abs(cum_in - cum_out - tank_volume * conc),
+        })
+        phi = conc
+    return {
+        "grid": n,
+        "consecutive_within_limit": count,
+        "final_tank_concentration": phi,
+        "max_mass_balance_error": max_err,
+        "input_mass": dx * sum(profile),
+        "pieces": rows,
+    }
+
+
 if __name__ == "__main__":
     req = json.load(sys.stdin)
-    print(json.dumps(solve(req["grid"], req["segments"]), indent=2))
+    if "tank_volume" in req:
+        print(json.dumps(solve_rinse(
+            req["grid"], req["segments"], req["tank_volume"],
+            req["rinse_duration"], req.get("pieces", 64),
+            req.get("carryout_limit", 1e9), req.get("_target_dt")), indent=2))
+    else:
+        print(json.dumps(solve(req["grid"], req["segments"]), indent=2))

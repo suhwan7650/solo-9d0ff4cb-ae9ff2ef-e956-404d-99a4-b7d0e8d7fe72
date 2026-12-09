@@ -7,7 +7,11 @@
   2. 同服务交替跑样例与全零通量版本，各三次，读数逐字节一致；
   3. 全零通量：实镀量 0、终态余量 1、平衡误差 ~0；
   4. 参数校验（段数、通量/时长越界、非法网格）返回 422；
-  5. 8192 格样例单独可跑（默认跳过，加 --slow 启用）。
+  5. 8192 格样例单独可跑（默认跳过，加 --slow 启用）；
+  6. 一槽水连续漂洗：题给工况（通量 3.5、槽容 3、漂洗 0.15、限值 0.4）
+     连洗 3 件，首件/第 4 件带出量与 64 件后槽液浓度误差 ≤2e-4，
+     逐件累计收支绝对差 ≤1e-6；参数校验与重复调用一致性；
+     64 件与 1 件耗时比 ≤6（直接调用发布版二进制，取 3 次最小值）。
 
 用法：python -I tests/test_api.py [--base http://127.0.0.1:8000]
 """
@@ -15,13 +19,32 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 
 REF_FIRST_UNDER = 0.0490874
 TOL = {32: 0.004, 64: 0.002, 128: 0.001}
 BALANCE_TOL = 1e-6
+
+# 一槽水连续漂洗题给工况与发布值。
+RINSE_CASE = {
+    "segments": [{"flux": 3.5, "duration": 0.16}],
+    "tank_volume": 3,
+    "rinse_duration": 0.15,
+    "pieces": 64,
+    "carryout_limit": 0.4,
+}
+RINSE_EXPECT_COUNT = 3
+RINSE_EXPECT_FIRST = 0.30652
+RINSE_EXPECT_FOURTH = 0.40882
+RINSE_EXPECT_FINAL_TANK = 0.76281
+RINSE_TOL = 2e-4
+RINSE_BALANCE_TOL = 1e-6
+RINSE_SPEEDUP_LIMIT = 6.0
 
 SAMPLE = {
     "grid": 128,
@@ -41,9 +64,9 @@ ZERO_FLUX = {
 }
 
 
-def post(base: str, payload: dict, expect: int = 200) -> dict:
+def post(base: str, payload: dict, expect: int = 200, path: str = "/calculate") -> dict:
     req = urllib.request.Request(
-        base.rstrip("/") + "/calculate",
+        base.rstrip("/") + path,
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
         method="POST",
@@ -174,6 +197,96 @@ def main() -> int:
         and seg2["underplating_intervals"][0][0] > 0.12,
         f"(iv={seg2['underplating_intervals']})",
     )
+
+    # 5. 一槽水连续漂洗（8192 格，题给工况）
+    r = post(args.base, RINSE_CASE, path="/rinse/calculate")
+    check(
+        "漂洗 连洗件数为3",
+        r["consecutive_within_limit"] == RINSE_EXPECT_COUNT,
+        f"(n={r['consecutive_within_limit']})",
+    )
+    check(
+        "漂洗 首件带出量≈0.30652",
+        abs(r["pieces"][0]["carryout"] - RINSE_EXPECT_FIRST) <= RINSE_TOL,
+        f"(v={r['pieces'][0]['carryout']:.6f})",
+    )
+    check(
+        "漂洗 第4件带出量≈0.40882",
+        abs(r["pieces"][3]["carryout"] - RINSE_EXPECT_FOURTH) <= RINSE_TOL,
+        f"(v={r['pieces'][3]['carryout']:.6f})",
+    )
+    check(
+        "漂洗 64件后槽液浓度≈0.76281",
+        abs(r["final_tank_concentration"] - RINSE_EXPECT_FINAL_TANK) <= RINSE_TOL,
+        f"(v={r['final_tank_concentration']:.6f})",
+    )
+    check(
+        "漂洗 逐件累计收支绝对差≤1e-6",
+        r["max_mass_balance_error"] <= RINSE_BALANCE_TOL
+        and all(p["mass_balance_error"] <= RINSE_BALANCE_TOL for p in r["pieces"]),
+        f"(max={r['max_mass_balance_error']:.2e})",
+    )
+    check(
+        "漂洗 件序列完整且序号递增",
+        len(r["pieces"]) == 64
+        and [p["index"] for p in r["pieces"]] == list(range(1, 65)),
+    )
+    # 前 4 件单调增：带出量与槽液浓度均随累计金属量上升
+    seq = [p["carryout"] for p in r["pieces"][:4]]
+    check(
+        "漂洗 带出量单调递增",
+        all(b > a for a, b in zip(seq, seq[1:])),
+    )
+
+    # 6. 漂洗参数校验
+    bad_rinse = [
+        ("槽容越界", {**RINSE_CASE, "tank_volume": 0.1}),
+        ("漂洗时长越界", {**RINSE_CASE, "rinse_duration": 0.01}),
+        ("件数为0", {**RINSE_CASE, "pieces": 0}),
+        ("件数65", {**RINSE_CASE, "pieces": 65}),
+        ("限值越界", {**RINSE_CASE, "carryout_limit": 1.5}),
+        ("非法网格", {**RINSE_CASE, "grid": 16}),
+    ]
+    for name, payload in bad_rinse:
+        try:
+            post(args.base, payload, expect=422, path="/rinse/calculate")
+            check(f"漂洗校验 {name} 返回422", True)
+        except AssertionError as e:
+            check(f"漂洗校验 {name} 返回422", False, str(e))
+
+    # 7. 同工况重复调用读数一致
+    r2 = post(args.base, RINSE_CASE, path="/rinse/calculate")
+    check(
+        "漂洗 重复调用读数一致",
+        json.dumps(r, sort_keys=True) == json.dumps(r2, sort_keys=True),
+    )
+
+    # 8. 64 件与 1 件耗时比 ≤6（直接调用发布版二进制，各 3 次取最小）
+    solver = os.environ.get(
+        "PLATING_SOLVER_BIN",
+        os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                     "build", "plating_solver"),
+    )
+    if os.path.exists(solver):
+        def timed(pieces: int) -> float:
+            payload = {**RINSE_CASE, "grid": 8192, "pieces": pieces}
+            best = float("inf")
+            for _ in range(3):
+                t0 = time.perf_counter()
+                subprocess.run([solver], input=json.dumps(payload).encode(),
+                               capture_output=True, check=True)
+                best = min(best, time.perf_counter() - t0)
+            return best
+
+        t1 = timed(1)
+        t64 = timed(64)
+        check(
+            "漂洗 64件耗时≤1件的6倍",
+            t64 <= RINSE_SPEEDUP_LIMIT * t1,
+            f"(1件={t1:.3f}s, 64件={t64:.3f}s, 比={t64 / t1:.2f})",
+        )
+    else:
+        check("漂洗 性能检查（未找到求解器，跳过）", True, f"({solver})")
 
     print("\n==== 总结 ====")
     if failures:
